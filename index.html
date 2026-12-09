@@ -225,6 +225,13 @@
     box-shadow: 0 8px 24px rgba(0,0,0,0.25);
   }
   .selbar.show { display: flex; animation: pop-in .12s ease-out; }
+  .recolor-pop { padding: 12px; width: auto; }
+  .recolor-grid { display: grid; grid-template-columns: repeat(8, 32px); gap: 8px; }
+  .recolor-grid button {
+    width: 32px; height: 32px; padding: 0; border-radius: 50%; cursor: pointer;
+    border: 1px solid rgba(0,0,0,0.12); box-shadow: inset 0 0 0 2px #fff;
+  }
+  .recolor-grid button.on { outline: 2.5px solid var(--accent); outline-offset: 2px; }
   .selbar button {
     border: 0; background: transparent; color: #fff;
     font: inherit; font-size: 15px; font-weight: 500;
@@ -724,11 +731,14 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
     </button>
     <div class="slot">
-      <button class="tool" data-tool="select" title="Select" aria-label="Select">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M12 4h2M4 12v2M18 4h1a1 1 0 0 1 1 1v3M4 18v1a1 1 0 0 0 1 1h3M12 20h-1"/><path d="M13 13l7 2.6-3 1.4-1.4 3z" fill="currentColor"/></svg>
+      <button class="tool on" id="penShortcut" title="Pen" aria-label="Pen (shortcut)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1.2-4.4L16.4 4.4a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.4 18.8 4 20z"/><path d="M14.5 6.5l3 3"/></svg>
       </button>
       <button class="tool" data-tool="shape" title="Shapes" aria-label="Shapes">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="10.5" width="10" height="10" rx="1"/><path d="M15.5 3.5l5 8.5h-10z"/></svg>
+      </button>
+      <button class="tool" data-tool="select" title="Select" aria-label="Select">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M12 4h2M4 12v2M18 4h1a1 1 0 0 1 1 1v3M4 18v1a1 1 0 0 0 1 1h3M12 20h-1"/><path d="M13 13l7 2.6-3 1.4-1.4 3z" fill="currentColor"/></svg>
       </button>
       <button class="tool" data-tool="photo" title="Photos" aria-label="Photos">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M21 15.5l-5-5-8.5 8.5"/></svg>
@@ -803,12 +813,17 @@
 <div class="selbar" id="selBar" role="menu">
   <button data-act="cut" role="menuitem">Cut</button>
   <button data-act="copy" role="menuitem">Copy</button>
+  <button data-act="color" role="menuitem">Color</button>
   <button data-act="delete" role="menuitem" class="danger">Delete</button>
+</div>
+<div class="pop recolor-pop" id="recolorPop" role="dialog" aria-label="Paint the selection">
+  <div class="recolor-grid" id="recolorGrid" role="radiogroup" aria-label="Colors"></div>
 </div>
 <div class="selbar" id="pasteBar" role="menu">
   <button data-act="paste" role="menuitem">Paste</button>
 </div>
 <div class="selbar" id="shapeBar" role="menu">
+  <button data-act="color" role="menuitem">Color</button>
   <button data-act="delete" role="menuitem" class="danger">Delete</button>
 </div>
 
@@ -1101,6 +1116,13 @@
     '#ff2d55', '#a2845e', '#30b0c7', '#00c7be', '#3634a3', '#af52de', '#1e7b4c', '#1c3d8f',
     '#ffffff', '#d1d1d6', '#ffb38a', '#ffe680', '#a8e6a1', '#9ecbff', '#c9b6ff', '#ffb3c7',
   ];
+  // The highlighter's own 24 colors: bright, see-through inks
+  const HL_COLORS = [
+    '#ffe500', '#ffb000', '#ff7a00', '#ff4d6d', '#ff5fd2', '#c77dff', '#7b8cff', '#2ec4ff',
+    '#00e0c6', '#3ddc84', '#a3e635', '#d4ff3a', '#fff176', '#ffcc80', '#ffab91', '#f48fb1',
+    '#ce93d8', '#b39ddb', '#90caf9', '#80deea', '#a5d6a7', '#c5e1a5', '#bcaaa4', '#b0bec5',
+  ];
+  const HL_SCALE = 1.5;     // the highlighter is 1.5x the pen at every size
   const BG = '#fbfaf7';
   const MAX_HISTORY = 100;
   const OUTSIDE = '#d9dfd8';   // out-of-bounds: soft gray with a hint of green
@@ -1482,7 +1504,7 @@
   // Fixed width, no pressure. Measured in drawing units, so a line keeps the
   // same thickness relative to the drawing at every zoom level.
   function brushWidth() {
-    return state.tool === 'marker' ? MARKER_WIDTH
+    return state.tool === 'marker' ? PEN_WIDTHS[state.level - 1] * HL_SCALE
          : state.tool === 'eraser' ? ERASER_WIDTH
          : PEN_WIDTHS[state.level - 1];
   }
@@ -1989,10 +2011,65 @@
     if (act === 'cut') cutSelection();
     else if (act === 'copy') copySelection();
     else if (act === 'delete') deleteSelection();
+    else if (act === 'color') toggleRecolor('sel', e.target.closest('button'));
   });
   pasteBar.addEventListener('click', e => {
     if (e.target.closest('button')) paste(pasteAt);
   });
+
+  // ---------- Color: paint the selected strokes and shapes with one of the pen's colors ----------
+  const recolorPop = document.getElementById('recolorPop'), recolorGrid = document.getElementById('recolorGrid');
+  let recolorFor = null;                 // 'sel' (Select tool) or 'shape' (Shapes tool)
+  const recolorItems = () => recolorFor === 'sel' ? (selection ? [...selection.items] : [])
+    : (activeShape ? [activeShape] : []);
+  function toggleRecolor(which, btn) {
+    if (recolorPop.classList.contains('show') && recolorFor === which) { closeRecolor(); return; }
+    recolorFor = which;
+    const items = recolorItems().filter(s => s.tool !== 'eraser' && !s.img);
+    const same = items.length && items.every(s => s.color === items[0].color) ? items[0].color : null;
+    const pal = kits.pen.palette;
+    recolorGrid.innerHTML = pal.map((c, i) =>
+      `<button data-rc="${i}" style="background:${c}" role="radio" aria-checked="${c === same}" aria-label="Color ${i + 1}"${c === same ? ' class="on"' : ''}></button>`).join('');
+    recolorPop.classList.add('show');
+    const r = btn.closest('.selbar').getBoundingClientRect(), w = recolorPop.offsetWidth, h = recolorPop.offsetHeight;
+    const left = clamp(r.left + r.width / 2 - w / 2, 12, window.innerWidth - w - 12);
+    // open on the far side of the bar from the selection, so you can watch the colors change
+    const sel = selBox();
+    const barAbove = sel ? r.bottom <= sel.top + 4 : true;
+    let top = barAbove ? r.top - h - 10 : r.bottom + 10;
+    if (top < 12) top = r.bottom + 10;
+    if (top + h > window.innerHeight - 12) top = Math.max(12, r.top - h - 10);
+    recolorPop.style.left = left + 'px'; recolorPop.style.top = top + 'px';
+  }
+  // where the selected things are on screen
+  function selBox() {
+    const items = recolorItems();
+    if (!items.length) return null;
+    let y0 = Infinity;
+    for (const it of items) for (const p of it.pts) y0 = Math.min(y0, p.y);
+    return { top: y0 * view.s + view.y };
+  }
+  function closeRecolor() { recolorPop.classList.remove('show'); recolorFor = null; }
+  recolorGrid.addEventListener('click', e => {
+    const b = e.target.closest('[data-rc]');
+    if (!b) return;
+    const color = kits.pen.palette[+b.dataset.rc];
+    const targets = new Set(recolorItems().filter(s => s.tool !== 'eraser' && !s.img));
+    if (!targets.size) { closeRecolor(); return; }
+    const swap = new Map();
+    const next = strokes.map(s => { if (!targets.has(s) || s.color === color) return s; const n = { ...s, color }; swap.set(s, n); return n; });
+    if (swap.size) {
+      commit(next);                                       // one undo step
+      if (selection) selection = { ...selection, items: new Set([...selection.items].map(s => swap.get(s) || s)) };
+      if (activeShape && swap.has(activeShape)) activeShape = swap.get(activeShape);
+      renderAll();
+    }
+    recolorGrid.querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+  });
+  document.addEventListener('pointerdown', e => {
+    if (recolorPop.classList.contains('show') && !recolorPop.contains(e.target) &&
+        !e.target.closest('[data-act="color"]')) closeRecolor();
+  }, true);
 
   // ---------- Shapes tool: draw, move, resize, rotate ----------
   let activeShape = null;                 // the shape stroke currently showing handles
@@ -2106,20 +2183,24 @@
     const base = { id: e.pointerId, type: e.pointerType === 'touch' ? 'touch' : 'pen', shapeOp: null, start: p };
     if (e.pointerType !== 'touch') { try { canvas.setPointerCapture(e.pointerId); } catch (_) {} }
     let target = null, op = null, handle = null;
+    // Creating comes first, for the Pencil and fingers alike: a drag draws a new shape, even over
+    // another one; a tap on a shape selects it; the selected shape's handles and body still move,
+    // resize and rotate it
     if (activeShape) {
       handle = handleAt(activeShape.shape, p);
       if (handle !== null) { target = activeShape; op = 'handle'; }
       else if (onShape(activeShape, p)) { target = activeShape; op = 'move'; }
     }
     const cycle = !!target && op === 'move';
+    let tapPick = null;
     if (!target) {
       const hit = shapeAt(p);
-      if (hit) { target = hit; op = 'move'; }
+      if (hit) tapPick = hit;      // a tap selects it; a drag draws over it
     }
     if (target) { beginShapeEdit(e, target, op, handle, cycle); return; }
-    // Empty spot: put down any active shape and start a new one
+    // Empty spot (or creating first): put down any active shape and start a new one
     if (activeShape) clearActiveShape();
-    drawing = { ...base, shapeOp: 'create', kind: state.shapeType, cur: null,
+    drawing = { ...base, shapeOp: 'create', kind: state.shapeType, cur: null, tapPick,
                 color: state.color, width: PEN_WIDTHS[state.level - 1] };
   }
 
@@ -2203,7 +2284,7 @@
         const st = makeShapeStroke(sh, d.color, d.width);
         commit(strokes.concat([st]));
         activeShape = st;
-      }
+      } else if (d.tapPick && strokes.includes(d.tapPick)) activeShape = d.tapPick;   // a tap on a shape: edit it
       renderAll();
       return;
     }
@@ -2233,6 +2314,7 @@
     renderAll();
   }
   shapeBar.addEventListener('click', e => {
+    if (e.target.closest('button')?.dataset.act === 'color') { toggleRecolor('shape', e.target.closest('button')); return; }
     if (e.target.closest('button')?.dataset.act === 'delete') deleteActiveShape();
   });
 
@@ -2822,6 +2904,31 @@
     scheduleAutosave();
   }
 
+  // ---------- Palm rejection ----------
+  // A hand resting on the glass while you write shouldn't move the page. A touch counts as a
+  // palm (and is ignored until it lifts) when it is very large, or lands while the Pencil is
+  // writing or just after. If the Pencil comes down while a one-hand "pan" is under way, that
+  // was the palm: the page goes back where it was and the Pencil writes.
+  const palms = new Set();
+  let lastPenAt = -1e9;
+  const PALM_AFTER_PEN = 700;        // ms after the Pencil lifts that new touches are taken as the hand
+  const PALM_SIZE = 110;             // px: only patches this wide are a palm (iPad reports fingertips up to ~60)
+  const PAN_SLOP = 14;               // px a single finger must travel before the page pans
+  function isPalm(e) {
+    if ((e.width || 0) > PALM_SIZE || (e.height || 0) > PALM_SIZE) return true;
+    if (!state.pencilOnly) return false;
+    return (drawing && drawing.type === 'pen') || performance.now() - lastPenAt < PALM_AFTER_PEN;
+  }
+  function penCancelsPan() {
+    if (!gesture) return;
+    if (gesture.moved && gesture.maxCount >= 2) return;      // a real two-finger pinch/pan: leave it
+    view = gesture.startView;
+    for (const id of touches.keys()) palms.add(id);
+    touches.clear();
+    gesture = null;
+    renderAll();
+  }
+
   // ---------- Pointer events ----------
   function onDown(e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -2830,6 +2937,7 @@
     if (radiusPop.classList.contains('show')) { radiusPop.classList.remove('show'); return; }
 
     if (e.pointerType === 'touch') {
+      if (isPalm(e)) { palms.add(e.pointerId); return; }
       // fingers on the ruler move / turn it (a second finger joins a ruler twist)
       if (ruler.on && (rulerTouches.size > 0 ||
           (!gesture && !drawing && touches.size === 0 && inRulerBody(e.clientX, e.clientY)))) {
@@ -2847,13 +2955,15 @@
     }
 
     // Apple Pencil or mouse
-    if (e.pointerType === 'pen') pencilDetected();
+    if (e.pointerType === 'pen') { pencilDetected(); lastPenAt = performance.now(); penCancelsPan(); }
     if (gesture) return;
     if (drawing) { if (drawing.type === 'touch') cancelStroke(); else return; }
     startStroke(e);
   }
 
   function onMove(e) {
+    if (palms.has(e.pointerId)) { e.preventDefault(); return; }
+    if (e.pointerType === 'pen') lastPenAt = performance.now();
     if (rulerTouches.has(e.pointerId)) {
       e.preventDefault();
       rulerTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2866,6 +2976,13 @@
       if (gesture) {
         if (Math.hypot(t.x - t.sx, t.y - t.sy) > 10) gesture.moved = true;
         e.preventDefault();
+        // one finger: hold the page still until it has clearly travelled (a resting hand shifts a little)
+        if (touches.size === 1 && gesture.maxCount === 1 && !gesture.panning) {
+          if (Math.hypot(t.x - t.sx, t.y - t.sy) < PAN_SLOP) return;
+          gesture.panning = true;
+          anchorGesture();                                   // start from here, so there's no jump
+          return;
+        }
         updateGesture();
         return;
       }
@@ -2897,6 +3014,8 @@
     }
   }
   function onUp(e) {
+    if (palms.delete(e.pointerId)) return;
+    if (e.pointerType === 'pen') lastPenAt = performance.now();
     if (rulerTouches.has(e.pointerId)) { rulerTouches.delete(e.pointerId); anchorRuler(); return; }
     if (drawing && e.pointerId === drawing.id) {
       if (drawing.stroke && !drawing.dead && !drawing.select && !drawing.erasing && e.type === 'pointerup') finishTail();
@@ -2990,12 +3109,27 @@
   const swatchDots = document.getElementById('swatchDots');
   const PER_PAGE = 8, PAGES = Math.ceil(COLORS.length / PER_PAGE);
   const isHex = c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
-  let palette = COLORS.slice();
-  try {
-    const saved = JSON.parse(localStorage.getItem('sketchpad-palette') || 'null');
-    if (Array.isArray(saved) && saved.length === COLORS.length && saved.every(isHex)) palette = saved;
-  } catch (_) {}
-  function savePalette() { try { localStorage.setItem('sketchpad-palette', JSON.stringify(palette)); } catch (_) {} penChanged(); }
+  // Pen and highlighter each keep their own colors and size ("kits"); the panel shows the one in use.
+  const KIT_KEYS = { pen: ['sketchpad-palette', 'sketchpad-pen'], marker: ['sketchpad-hl-palette', 'sketchpad-hl'] };
+  function loadKit(name) {
+    const base = name === 'marker' ? HL_COLORS : COLORS;
+    const kit = { palette: base.slice(), level: name === 'marker' ? 8 : 5, index: 0 };
+    try {
+      const p = JSON.parse(localStorage.getItem(KIT_KEYS[name][0]) || 'null');
+      if (Array.isArray(p) && p.length === base.length && p.every(isHex)) kit.palette = p;
+      const q = JSON.parse(localStorage.getItem(KIT_KEYS[name][1]) || 'null');
+      if (q) {
+        if (q.level >= 1 && q.level <= 10) kit.level = q.level;
+        const i = Number.isInteger(q.index) && q.index >= 0 && q.index < base.length ? q.index : kit.palette.indexOf(q.color);
+        kit.index = i >= 0 ? i : 0;
+      }
+    } catch (_) {}
+    return kit;
+  }
+  const kits = { pen: loadKit('pen'), marker: loadKit('marker') };
+  let kitName = 'pen';
+  let palette = kits.pen.palette;
+  function savePalette() { try { localStorage.setItem(KIT_KEYS[kitName][0], JSON.stringify(palette)); } catch (_) {} penChanged(); }
 
   palette.forEach((c, i) => {
     const b = document.createElement('button');
@@ -3093,11 +3227,16 @@
   dragArea(ceSV, (x, y) => { ce.s = x; ce.v = 1 - y; applyEditor(); });
   dragArea(ceHue, x => { ce.h = Math.min(x * 360, 359.9); applyEditor(); });
   document.getElementById('ceDone').addEventListener('click', closeEditor);
+  let lastInk = 'pen';          // the stroke tool the shortcut beside Select brings back
   function setTool(t) {
     state.tool = t;
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+    if (t === 'pen' || t === 'marker' || t === 'eraser') setLastInk(t);
+    document.getElementById('penShortcut').classList.toggle('on', t === lastInk);
     document.getElementById('eraseMode').classList.toggle('show', t === 'eraser');
-    if (t !== 'pen') closePenPop();
+    if (t !== 'pen' && t !== 'marker') closePenPop();
+    else if (penPop.classList.contains('show') && kitName !== (t === 'marker' ? 'marker' : 'pen')) closePenPop();
+    useKit(t === 'marker' ? 'marker' : 'pen');
     if ((t === 'select' || t === 'shape' || t === 'photo') && caliper.on) setCaliper(false);
     if (t !== 'select') { clearSelection(); hidePaste(); }
     if (t !== 'shape') { closeShapePop(); clearActiveShape(); }
@@ -3108,8 +3247,9 @@
   // ---------- Pen panel (size 1-10 + color) ----------
   const penPop = document.getElementById('penPop');
   const penBtn = document.querySelector('[data-tool="pen"]');
+  const hlBtn = document.querySelector('[data-tool="marker"]');
   function placePenPop() {
-    const r = penBtn.getBoundingClientRect();
+    const r = (kitName === 'marker' ? hlBtn : penBtn).getBoundingClientRect();
     const w = penPop.offsetWidth;
     const left = clamp(r.left + r.width / 2 - w / 2, 12, window.innerWidth - w - 12);
     penPop.style.left = left + 'px';
@@ -3123,8 +3263,37 @@
     if (state.tool === 'pen' && penPop.classList.contains('show')) closePenPop();
     else { setTool('pen'); openPenPop(); }
   });
+  // Shortcut beside Select: straight back to the last stroke tool you used (pen, highlighter or
+  // eraser), showing its icon. Tap again for that tool's panel, like its own button.
+  function setLastInk(t) {
+    if (t === lastInk) return;
+    lastInk = t;
+    try { localStorage.setItem('sketchpad-last-ink', t); } catch (_) {}
+    const src = document.querySelector(`.group.right [data-tool="${t}"]`) || document.querySelector(`[data-tool="${t}"]`);
+    const sc = document.getElementById('penShortcut');
+    if (src) sc.innerHTML = src.innerHTML;
+    const name = t === 'marker' ? 'Highlighter' : t === 'eraser' ? 'Eraser' : 'Pen';
+    sc.title = name; sc.setAttribute('aria-label', name + ' (shortcut to the last stroke tool)');
+  }
+  document.getElementById('penShortcut').addEventListener('click', () => {
+    if (state.tool === lastInk) {
+      if (lastInk === 'eraser') return;
+      if (penPop.classList.contains('show')) closePenPop(); else openPenPop();
+    } else setTool(lastInk);
+  });
+  try {
+    const saved = localStorage.getItem('sketchpad-last-ink');
+    if (saved === 'marker' || saved === 'eraser') setLastInk(saved);
+  } catch (_) {}
+  document.getElementById('penShortcut').classList.toggle('on', state.tool === lastInk);
+  hlBtn.addEventListener('click', () => {
+    // the highlighter works the same way, with its own colors and size
+    if (state.tool === 'marker' && penPop.classList.contains('show')) closePenPop();
+    else { setTool('marker'); openPenPop(); }
+  });
   document.addEventListener('pointerdown', e => {
-    if (penPop.classList.contains('show') && !penPop.contains(e.target) && !penBtn.contains(e.target)) closePenPop();
+    if (penPop.classList.contains('show') && !penPop.contains(e.target) && !penBtn.contains(e.target) && !hlBtn.contains(e.target) &&
+        !document.getElementById('penShortcut').contains(e.target)) closePenPop();
   }, true);
   window.addEventListener('resize', () => { if (penPop.classList.contains('show')) placePenPop(); });
   const eraseModeBox = document.getElementById('eraseMode');
@@ -3191,7 +3360,7 @@
     setShapeType(['line', 'rect', 'tri'].includes(saved) ? saved : 'rect');
   }
 
-  document.querySelectorAll('[data-tool]:not([data-tool="pen"]):not([data-tool="shape"])').forEach(b =>
+  document.querySelectorAll('[data-tool]:not([data-tool="pen"]):not([data-tool="marker"]):not([data-tool="shape"])').forEach(b =>
     b.addEventListener('click', () => setTool(b.dataset.tool)));
 
   const slider = document.getElementById('size');
@@ -3204,15 +3373,36 @@
     ticks.appendChild(t);
   }
   function savePen() {
-    try { localStorage.setItem('sketchpad-pen', JSON.stringify({ level: state.level, color: state.color, index: state.colorIndex })); } catch (_) {}
+    Object.assign(kits[kitName], { palette, level: state.level, index: state.colorIndex });
+    try { localStorage.setItem(KIT_KEYS[kitName][1], JSON.stringify({ level: state.level, color: state.color, index: state.colorIndex })); } catch (_) {}
     penChanged();
+  }
+  // Switch the panel and the active ink between the pen's and the highlighter's settings
+  function useKit(name) {
+    if (name === kitName) return;
+    closeEditor();
+    Object.assign(kits[kitName], { palette, level: state.level, index: state.colorIndex });
+    kitName = name;
+    const k = kits[name];
+    palette = k.palette;
+    [...swatchBox.children].forEach((b, i) => { b.style.background = palette[i]; });
+    state.level = k.level;
+    selectIndex(k.index);
+    showLevel();
+    penPop.setAttribute('aria-label', name === 'marker' ? 'Highlighter settings' : 'Pen settings');
+    slider.setAttribute('aria-label', name === 'marker' ? 'Highlighter size' : 'Pen size');
   }
   // Pen colors and size are also kept in this device's database (sturdier than browser storage,
   // which iPad can clear) and in your Claude account, so every device starts with the same pen.
   let penUpdated = 0;
   try { penUpdated = +localStorage.getItem('sketchpad-pen-updated') || 0; } catch (_) {}
   let penSaveTimer = null;
-  const penPrefs = () => ({ palette: palette.slice(), level: state.level, index: state.colorIndex, updated: penUpdated });
+  const penPrefs = () => {
+    Object.assign(kits[kitName], { palette, level: state.level, index: state.colorIndex });
+    const p = kits.pen, h = kits.marker;
+    return { palette: p.palette.slice(), level: p.level, index: p.index,
+             hl: { palette: h.palette.slice(), level: h.level, index: h.index }, updated: penUpdated };
+  };
   function penChanged() {
     penUpdated = Date.now();
     try { localStorage.setItem('sketchpad-pen-updated', penUpdated); } catch (_) {}
@@ -3236,15 +3426,24 @@
   function adoptPen(p) {
     if (!validPen(p) || (p.updated || 0) <= penUpdated) return false;
     if (!colorEdit.hidden) return false;               // never swap colors while you're mixing one
-    palette = p.palette.slice();
+    kits.pen = { palette: p.palette.slice(), level: p.level, index: p.index };
+    const h = p.hl;
+    if (h && Array.isArray(h.palette) && h.palette.length === HL_COLORS.length && h.palette.every(isHex) &&
+        h.level >= 1 && h.level <= 10 && Number.isInteger(h.index) && h.index >= 0 && h.index < HL_COLORS.length)
+      kits.marker = { palette: h.palette.slice(), level: h.level, index: h.index };
+    const k = kits[kitName];
+    palette = k.palette;
     [...swatchBox.children].forEach((b, i) => { b.style.background = palette[i]; });
-    state.level = p.level;
-    selectIndex(p.index);
+    state.level = k.level;
+    selectIndex(k.index);
     showLevel();
     penUpdated = p.updated;
     try {
-      localStorage.setItem('sketchpad-palette', JSON.stringify(palette));
-      localStorage.setItem('sketchpad-pen', JSON.stringify({ level: state.level, color: state.color, index: state.colorIndex }));
+      for (const n of ['pen', 'marker']) {
+        const q = kits[n];
+        localStorage.setItem(KIT_KEYS[n][0], JSON.stringify(q.palette));
+        localStorage.setItem(KIT_KEYS[n][1], JSON.stringify({ level: q.level, color: q.palette[q.index], index: q.index }));
+      }
       localStorage.setItem('sketchpad-pen-updated', penUpdated);
     } catch (_) {}
     return true;
@@ -3294,18 +3493,14 @@
     document.getElementById('sizeVal').textContent = state.level;
     previewPath.setAttribute('stroke', state.color);
     // shown at the real on-screen thickness for the current zoom
-    previewPath.setAttribute('stroke-width', Math.max(0.75, PEN_WIDTHS[state.level - 1] * view.s));
+    const hl = kitName === 'marker';
+    previewPath.setAttribute('stroke-width', Math.max(0.75, PEN_WIDTHS[state.level - 1] * (hl ? HL_SCALE : 1) * view.s));
+    previewPath.setAttribute('stroke-opacity', hl ? 0.45 : 1);
+    previewPath.setAttribute('stroke-linecap', hl ? 'butt' : 'round');
   }
   // Restore last pen settings
-  try {
-    const saved = JSON.parse(localStorage.getItem('sketchpad-pen') || 'null');
-    if (saved) {
-      if (saved.level >= 1 && saved.level <= 10) state.level = saved.level;
-      let i = Number.isInteger(saved.index) && saved.index >= 0 && saved.index < palette.length ? saved.index
-            : palette.indexOf(saved.color);
-      selectIndex(i >= 0 ? i : 0);
-    } else selectIndex(0);
-  } catch (_) { selectIndex(0); }
+  state.level = kits.pen.level;
+  selectIndex(kits.pen.index);
   showLevel();
 
   // Undo and Redo act as soon as the Pencil or finger touches them, so quick repeated taps
