@@ -1,5 +1,5 @@
-// Sketchpad offline cache, build 7a112d39ff
-const CACHE = 'sketchpad-7a112d39ff';
+// Sketchpad offline cache, build bbf3f93ad6
+const CACHE = 'sketchpad-bbf3f93ad6';
 const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon-180.png", "./icon-192.png", "./icon-512.png"];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

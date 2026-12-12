@@ -1697,6 +1697,7 @@
     const stroke = { tool: state.tool, color: state.color, pts: [first] };
     drawing = { id: e.pointerId, type: e.pointerType === 'touch' ? 'touch' : 'pen', stroke,
                 lastScreen: { x: e.clientX, y: e.clientY }, rule, t0: e.timeStamp,
+                prevRaw: { x: e.clientX, y: e.clientY, t: e.timeStamp },
                 smooth: makeSmoother(e.clientX, e.clientY, e.timeStamp) };
     if (e.pointerType !== 'touch') { try { canvas.setPointerCapture(e.pointerId); } catch (_) {} }
     if (stroke.tool === 'eraser') {
@@ -1709,6 +1710,66 @@
     clipToPage(ctx);
     if (stroke.tool === 'marker') drawMarker(ctx, stroke); else drawSegment(ctx, stroke, 0);
     ctx.restore(); resetStyle(ctx);
+  }
+
+
+  // ---------- Raw Pencil sample screening ----------
+  // Two kinds of bad samples are held back before they reach the line:
+  //  - a single sample that leaps away and the next one comes straight back (a spike mid-stroke);
+  //    every sample waits for the next one (a few ms) so it can be checked
+  //  - the last samples as the Pencil lifts, once the pressure has nearly gone (the lift-off hook);
+  //    they're kept aside and only drawn if the pressure comes back
+  const SPIKE_PX = 5;          // screen px: smaller wobbles are left to the smoothing
+  function screenRaw(r) {
+    const d = drawing, out = [];
+    if (d.lastT !== undefined && r.t > 0 && r.t < d.lastT - 0.5) return out;   // out of order: stale
+    if (r.t > 0) d.lastT = r.t;
+    if (d.held && r.x === d.held.x && r.y === d.held.y) return out;               // repeat
+    // pressure: an average of how hard this stroke presses, to tell a lift from light writing
+    if (r.pen && r.p > 0) {
+      d.pAvg = d.pAvg === undefined ? r.p : d.pAvg + 0.08 * (r.p - d.pAvg);
+      d.pPeak = Math.max(d.pPeak || 0, r.p);
+    }
+    const lifting = r.pen && r.p > 0 && d.pPeak > 0.1 && r.p < Math.min(0.07, 0.35 * d.pAvg);
+    if (lifting) {
+      (d.lift || (d.lift = [])).push(r);
+      if (d.lift.length <= 14) return out;     // set aside for now
+      r = null;                                // a long light stretch is real writing: let it all through
+    }
+    const queue = d.lift && d.lift.length ? d.lift : [];
+    d.lift = null;
+    if (r && !lifting) queue.push(r);
+    for (const q of queue) {
+      const a = d.prevRaw, b = d.held;
+      if (b) {
+        if (a) {
+          const ab = Math.hypot(b.x - a.x, b.y - a.y), bc = Math.hypot(q.x - b.x, q.y - b.y),
+                ac = Math.hypot(q.x - a.x, q.y - a.y);
+          // out and straight back: the held sample is a spike, drop it
+          // (and far longer than the step before it, so a quick real zig-zag keeps its corners)
+          if (ab > SPIKE_PX && bc > SPIKE_PX && ab + bc > 2.6 * ac + 3 && ab > 2.5 * (d.step || 0) + 2) { d.held = q; continue; }
+          d.step = ab;
+        }
+        out.push(b); d.prevRaw = b;
+      }
+      d.held = q;
+    }
+    return out;
+  }
+  // plot one screened sample: smooth it, add it to the stroke and draw it (tc: null = don't draw)
+  function plotRaw(r, tc) {
+    const s = drawing.stroke;
+    drawing.lastRaw = r;
+    const f = drawing.rule ? onEdge(drawing.rule, r.x, r.y) : drawing.smooth(r.x, r.y, r.t);
+    const ls = drawing.lastScreen;
+    if (Math.hypot(f.x - ls.x, f.y - ls.y) < 0.75) return false;
+    drawing.lastScreen = f;
+    const fw = toWorld(f.x, f.y);
+    let p = { x: fw.x, y: fw.y, w: brushWidth() }, edge = false;
+    if (!inPage(p)) { p = edgePoint(s.pts[s.pts.length - 1], p); edge = true; }
+    s.pts.push(p);
+    if (tc && s.tool !== 'marker') drawSegment(tc, s, s.pts.length - 1);
+    return edge ? 'edge' : true;
   }
 
   function extendStroke(e) {
@@ -1731,18 +1792,11 @@
     for (const ev of list) {
       // iPad can hand over samples from just before the pen-down event; drawing them doubles back
       if (ev.timeStamp > 0 && drawing.t0 > 0 && ev.timeStamp < drawing.t0 - 1 && ev.timeStamp > drawing.t0 - 500) continue;
-      drawing.lastRaw = { x: ev.clientX, y: ev.clientY, t: ev.timeStamp };
-      const f = drawing.rule ? onEdge(drawing.rule, ev.clientX, ev.clientY)     // along the ruler
-                             : drawing.smooth(ev.clientX, ev.clientY, ev.timeStamp);
-      const ls = drawing.lastScreen;
-      if (Math.hypot(f.x - ls.x, f.y - ls.y) < 0.75) continue;
-      drawing.lastScreen = f;
-      const fw = toWorld(f.x, f.y);
-      let p = { x: fw.x, y: fw.y, w: brushWidth() };
-      if (!inPage(p)) { p = edgePoint(s.pts[s.pts.length - 1], p); hitEdge = true; }
-      s.pts.push(p);
-      added = true;
-      if (s.tool !== 'marker') drawSegment(tc, s, s.pts.length - 1);
+      for (const r of screenRaw({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp, p: ev.pressure, pen: ev.pointerType === 'pen' })) {
+        const res = plotRaw(r, tc);
+        if (res) added = true;
+        if (res === 'edge') { hitEdge = true; break; }
+      }
       if (hitEdge) break;
     }
     tc.restore(); resetStyle(tc);
@@ -2995,8 +3049,13 @@
   // left a little hook where a circle closes. Instead the smoothing runs on for a few
   // moments toward the last real sample, so the line curves in naturally.
   function finishTail() {
+    if (drawing.dead) return;
+    if (drawing.held) {           // the last good sample, still waiting for its check
+      const h = drawing.held; drawing.held = null;
+      if (plotRaw(h, null) === 'edge') return;
+    }
     const s = drawing.stroke, raw = drawing.lastRaw;
-    if (!raw || drawing.dead) return;
+    if (!raw) return;
     const last = s.pts[s.pts.length - 1];
     if (drawing.rule) {
       const q = onEdge(drawing.rule, raw.x, raw.y), w = toWorld(q.x, q.y);
